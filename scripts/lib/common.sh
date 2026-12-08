@@ -137,6 +137,22 @@ select_wine
 INV_SANDBOX="${INV_SANDBOX:-1}"
 # Your files for Inventor (projects, exports). Mapped as D:. Empty = no D:.
 INV_DATA_DIR="${INV_DATA_DIR-$HOME/Inventor}"
+# More folders for Inventor, one drive letter each, separated by spaces:
+# "p:=$HOME/PLM/lavoro q:=/other/folder" (paths without spaces). The letters
+# c, d, z and the font letters t-x are taken. Empty = none.
+INV_EXTRA_DRIVES="${INV_EXTRA_DRIVES-}"
+# Prints "letter<TAB>path" for each valid entry of INV_EXTRA_DRIVES.
+extra_drives() {
+    local e l p
+    for e in $INV_EXTRA_DRIVES; do
+        l="${e%%:=*}" p="${e#*:=}"
+        l="${l,,}"
+        case "$l" in
+            [abe-sy]) [ -n "$p" ] && [ "$p" != "$e" ] && printf '%s\t%s\n' "$l" "$p" ;;
+            *) echo "INV_EXTRA_DRIVES: '$e' ignored (use letter:=path; c, d, t-x and z are taken)" >&2 ;;
+        esac
+    done
+}
 # Font folders exposed to Wine, one drive letter each (t: u: v: w: x:).
 # Required with isolation: a font outside every drive gets the path
 # "\\?\unix\..." and WPF (Inventor's ribbon) crashes on it with
@@ -491,6 +507,10 @@ sandbox_fs() {
         mkdir -p "$INV_DATA_DIR"
         ln -sfn "$INV_DATA_DIR" "$dd/d:"
     fi
+    while IFS=$'\t' read -r l n; do
+        mkdir -p "$n"
+        ln -sfn "$n" "$dd/$l:"
+    done < <(extra_drives)
     local i=0 f
     for f in "${INV_FONT_DIRS[@]}"; do
         [ -d "$f" ] || continue

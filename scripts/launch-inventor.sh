@@ -35,7 +35,14 @@ for a in "$@"; do
     if [ ! -e "$a" ]; then WIN_ARGS+=("$a"); continue; fi
     p="$(realpath "$a")" w=""
     dd="$(realpath -m "${INV_DATA_DIR:-/nonexistent}")" cd_="$(realpath -m "$WINEPREFIX/drive_c")"
-    if [ -n "$INV_DATA_DIR" ] && [ "${p#"$dd"/}" != "$p" ]; then w="D:/${p#"$dd"/}"
+    if [ -n "$INV_DATA_DIR" ] && [ "${p#"$dd"/}" != "$p" ]; then w="D:/${p#"$dd"/}"; fi
+    if [ -z "$w" ]; then   # the extra drives (INV_EXTRA_DRIVES)
+        while IFS=$'\t' read -r el ep; do
+            ed="$(realpath -m "$ep")"
+            if [ "${p#"$ed"/}" != "$p" ]; then w="${el^^}:/${p#"$ed"/}"; break; fi
+        done < <(extra_drives)
+    fi
+    if [ -n "$w" ]; then :
     elif [ "${p#"$cd_"/}" != "$p" ]; then w="C:/${p#"$cd_"/}"
     elif [ "$INV_SANDBOX" != 1 ]; then w="$(winepath -w "$p" 2>/dev/null)"
     fi
