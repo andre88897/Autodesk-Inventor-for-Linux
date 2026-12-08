@@ -132,6 +132,7 @@ class Installer:
             "programfiles": r"C:\Program Files",
             "programfiles(x86)": r"C:\Program Files (x86)",
             "programdata": r"C:\ProgramData",
+            "allusersprofile": r"C:\ProgramData",   # InvMCP (2027.2 update)
             "install_dest": r"C:\Program Files\Autodesk",
             "adsk_odis_metadata_base_location": r"C:\ProgramData\Autodesk\ODIS",
             "temp": r"C:\users\%s\AppData\Local\Temp" % USER,

@@ -41,6 +41,14 @@ class PreparedPrefixTests(unittest.TestCase):
             instance = installer.Installer(Namespace(image="/tmp/media", prefix="/tmp/prefix", lang="en-US"))
         self.assertEqual(Path(instance.logdir).parent, Path("/tmp/inventor-build-logs"))
 
+    def test_allusersprofile_is_programdata(self):
+        from argparse import Namespace
+        instance = installer.Installer(Namespace(image="/tmp/media", prefix="/tmp/prefix", lang="en-US"))
+        step = {"name": "InvMCP",
+                "installLocation": r"%ALLUSERSPROFILE%\Autodesk\Inventor 2027\Addins\Assistant\31.20.33400"}
+        self.assertEqual(Path(instance.target_dir(step)),
+                         Path("/tmp/prefix/drive_c/ProgramData/Autodesk/Inventor 2027/Addins/Assistant/31.20.33400"))
+
     def test_preinstalled_webview2_requires_an_actual_executable(self):
         from argparse import Namespace
         with tempfile.TemporaryDirectory() as directory:
