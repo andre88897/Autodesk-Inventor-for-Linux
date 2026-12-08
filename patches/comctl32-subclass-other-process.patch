@@ -1,0 +1,180 @@
+--- a/dlls/comctl32/commctrl.c
++++ b/dlls/comctl32/commctrl.c
+@@ -1010,6 +1010,24 @@
+ }
+ 
+ 
++/* The subclass stack is stored as a window property and points into the
++ * memory of the process that subclassed the window. A window of another
++ * process (e.g. a child window hosted by another process) can carry such a
++ * property too; its value means nothing here and must not be dereferenced. */
++static BOOL is_own_process_window(HWND hwnd)
++{
++   DWORD pid;
++
++   return GetWindowThreadProcessId(hwnd, &pid) && pid == GetCurrentProcessId();
++}
++
++static SUBCLASS_INFO *get_subclass_info(HWND hwnd)
++{
++   if (!is_own_process_window(hwnd))
++      return NULL;
++   return GetPropW(hwnd, COMCTL32_wSubclass);
++}
++
+ /***********************************************************************
+  * SetWindowSubclass [COMCTL32.410]
+  *
+@@ -1042,6 +1060,12 @@
+    if (!hWnd || !pfnSubclass)
+        return FALSE;
+ 
++   if (!is_own_process_window(hWnd))
++   {
++       WARN("window %p belongs to another process\n", hWnd);
++       return FALSE;
++   }
++
+    /* Since the window procedure that we set here has two additional arguments,
+     * we can't simply set it as the new window procedure of the window. So we
+     * set our own window procedure and then calculate the other two arguments
+@@ -1124,7 +1148,7 @@
+    TRACE("%p, %p, %Ix, %p\n", hWnd, pfnSubclass, uID, pdwRef);
+ 
+    /* See if we have been called for this window */
+-   stack = GetPropW (hWnd, COMCTL32_wSubclass);
++   stack = get_subclass_info(hWnd);
+    if (!stack)
+       goto done;
+ 
+@@ -1171,7 +1195,7 @@
+    TRACE("%p, %p, %Ix.\n", hWnd, pfnSubclass, uID);
+ 
+    /* Find the Subclass to remove */
+-   stack = GetPropW (hWnd, COMCTL32_wSubclass);
++   stack = get_subclass_info(hWnd);
+    if (!stack)
+       return FALSE;
+ 
+--- a/dlls/comctl32/tests/subclass.c
++++ b/dlls/comctl32/tests/subclass.c
+@@ -19,6 +19,7 @@
+ 
+ #include <assert.h>
+ #include <stdarg.h>
++#include <stdio.h>
+ 
+ #include "windef.h"
+ #include "winbase.h"
+@@ -448,12 +449,111 @@
+     DestroyWindow(hwnd);
+ }
+ 
++static void subclass_child(void)
++{
++    HANDLE ready, done;
++    HWND hwnd, hwnd2;
++    BOOL ret;
++
++    ready = OpenEventA(EVENT_MODIFY_STATE, FALSE, "comctl32_subclass_ready");
++    done = OpenEventA(SYNCHRONIZE, FALSE, "comctl32_subclass_done");
++    ok(ready && done, "OpenEvent failed, error %ld.\n", GetLastError());
++
++    hwnd = CreateWindowA("TestSubclass", "subclass child", WS_OVERLAPPEDWINDOW, 100, 100, 200, 200,
++                         0, 0, 0, NULL);
++    ok(hwnd != NULL, "CreateWindowA failed, error %ld.\n", GetLastError());
++    ret = pSetWindowSubclass(hwnd, wnd_proc_sub, 2, 7);
++    ok(ret, "SetWindowSubclass failed.\n");
++
++    /* A window with the property comctl32 keeps its subclass data in, holding
++     * a value that is not a valid pointer in any process. */
++    hwnd2 = CreateWindowA("TestSubclass", "subclass child 2", WS_OVERLAPPEDWINDOW, 100, 100, 200, 200,
++                          0, 0, 0, NULL);
++    ok(hwnd2 != NULL, "CreateWindowA failed, error %ld.\n", GetLastError());
++    SetPropA(hwnd2, "CC32SubclassInfo", (HANDLE)(ULONG_PTR)0xdeadbeef);
++
++    SetEvent(ready);
++    WaitForSingleObject(done, 10000);
++
++    pRemoveWindowSubclass(hwnd, wnd_proc_sub, 2);
++    DestroyWindow(hwnd);
++    RemovePropA(hwnd2, "CC32SubclassInfo");
++    DestroyWindow(hwnd2);
++    CloseHandle(ready);
++    CloseHandle(done);
++}
++
++static void test_other_process_window(char **argv)
++{
++    PROCESS_INFORMATION pi;
++    STARTUPINFOA si = {sizeof(si)};
++    char cmdline[MAX_PATH * 2];
++    HANDLE ready, done;
++    DWORD_PTR data;
++    HWND hwnd;
++    BOOL ret;
++
++    ready = CreateEventA(NULL, FALSE, FALSE, "comctl32_subclass_ready");
++    done = CreateEventA(NULL, TRUE, FALSE, "comctl32_subclass_done");
++    ok(ready && done, "CreateEvent failed, error %ld.\n", GetLastError());
++
++    sprintf(cmdline, "\"%s\" subclass child", argv[0]);
++    ret = CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
++    ok(ret, "CreateProcess failed, error %ld.\n", GetLastError());
++    ok(WaitForSingleObject(ready, 10000) == WAIT_OBJECT_0, "child is not ready\n");
++
++    hwnd = FindWindowA("TestSubclass", "subclass child");
++    ok(hwnd != NULL, "child window not found\n");
++
++    /* The window carries a subclass of the child process; its data is not
++     * visible (and not valid memory) in this process. */
++    data = 0xdeadbeef;
++    ret = pGetWindowSubclass(hwnd, wnd_proc_sub, 2, &data);
++    ok(!ret, "GetWindowSubclass succeeded.\n");
++    ok(data == 0, "Got unexpected data %#Ix.\n", data);
++
++    ret = pRemoveWindowSubclass(hwnd, wnd_proc_sub, 2);
++    ok(!ret, "RemoveWindowSubclass succeeded.\n");
++
++    ret = pSetWindowSubclass(hwnd, wnd_proc_sub, 3, 0);
++    ok(!ret, "SetWindowSubclass succeeded.\n");
++
++    hwnd = FindWindowA("TestSubclass", "subclass child 2");
++    ok(hwnd != NULL, "child window not found\n");
++
++    data = 0xdeadbeef;
++    ret = pGetWindowSubclass(hwnd, wnd_proc_sub, 2, &data);
++    ok(!ret, "GetWindowSubclass succeeded.\n");
++    ok(data == 0, "Got unexpected data %#Ix.\n", data);
++
++    ret = pRemoveWindowSubclass(hwnd, wnd_proc_sub, 2);
++    ok(!ret, "RemoveWindowSubclass succeeded.\n");
++
++    SetEvent(done);
++    wait_child_process(&pi);
++    CloseHandle(pi.hProcess);
++    CloseHandle(pi.hThread);
++    CloseHandle(ready);
++    CloseHandle(done);
++}
++
+ START_TEST(subclass)
+ {
++    char **argv;
++    int argc;
++
+     if(!init_function_pointers()) return;
+ 
+     if(!register_window_classes()) return;
+ 
++    argc = winetest_get_mainargs(&argv);
++    if (argc >= 3 && !strcmp(argv[2], "child"))
++    {
++        subclass_child();
++        return;
++    }
++
+     test_subclass();
+     test_GetWindowSubclass();
++    test_other_process_window(argv);
+ }
