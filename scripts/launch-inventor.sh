@@ -123,6 +123,25 @@ fi
 wineboot >>"$LOGDIR/inventor-$TS.log" 2>&1
 sandbox_fs   # again after wineboot, so nothing it does can bring Z: or the $HOME links back
 
+# Wine's DPI must follow XWayland's: GNOME sets Xft.dpi to 96 x the XWayland
+# scale (192 with a 125 % laptop screen, 96 on a monitor at 100 %). A fixed
+# LogPixels makes Inventor tiny or huge after switching screens. Wine reads it
+# when a process starts (Wine never sends WM_DPICHANGED), so a screen change
+# needs an Inventor restart - the watcher after launch says so.
+# Xwayland starts on demand with wineboot and gsd-xsettings publishes Xft.dpi
+# a moment later: wait for it.
+xft_dpi() { xrdb -query 2>/dev/null | awk '/^Xft.dpi:/{printf "%d", $2}'; }
+DPI="${INV_DPI:-}"
+if [ -z "$DPI" ]; then
+    for i in $(seq 1 20); do DPI="$(xft_dpi)"; [ -n "$DPI" ] && break; sleep 0.5; done
+fi
+if [ "${DPI:-0}" -ge 96 ] 2>/dev/null; then
+    wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d "$DPI" /f >/dev/null 2>&1 \
+        && info "    DPI $DPI${INV_DPI:+ (INV_DPI)}"
+else
+    warn "Xft.dpi not available - DPI left as is"
+fi
+
 # Inventor registers its file type icons per user (HKCU\Software\Classes);
 # Wine's shell reads the machine classes, which still hold the installer's
 # old "I" icons - copy them over (from the previous run's registration).
@@ -208,6 +227,20 @@ INV_PID=$!
     done
     rm -f "$LOGDIR/.class-icons-$TS"
 ) >/dev/null 2>&1 &
+# Screen scale changed (laptop <-> external monitor): Inventor keeps the DPI it
+# started with, so tell the user to restart it. Once per new value.
+if [ -z "${INV_DPI:-}" ] && [ "${DPI:-0}" -ge 96 ] 2>/dev/null; then
+    (
+        TOLD="$DPI"
+        while kill -0 "$INV_PID" 2>/dev/null; do
+            sleep 5
+            NOW="$(xft_dpi)"
+            [ -n "$NOW" ] && [ "$NOW" != "$TOLD" ] || continue
+            [ "$NOW" != "$DPI" ] && notify "Screen scale changed (DPI $DPI -> $NOW): restart Inventor to resize it"
+            TOLD="$NOW"
+        done
+    ) >/dev/null 2>&1 &
+fi
 tail -n +1 -f --pid="$INV_PID" "$LOG" &
 wait "$INV_PID"
 RC=$?
