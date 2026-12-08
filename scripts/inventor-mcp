@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""MCP server (stdio) for Autodesk Inventor 2027 running under Wine.
+
+Starts Autodesk's relay InvMcpStdio.exe /Inventor in the Inventor prefix,
+with the same Wine as the running Inventor (from inventor-on-linux's
+common.sh), and fixes the text encoding on the way:
+
+- the relay writes its stdout in the Windows ANSI code page (cp1252), not
+  UTF-8 (chcp 65001 has no effect without a console): stdout is decoded as
+  cp1252 and re-emitted as UTF-8;
+- in the other direction every non-ASCII character is sent as a JSON
+  \\uXXXX escape, so nothing is lost whatever code page the relay reads with.
+
+Requirements (from the relay): Inventor already running and signed in,
+add-in "Autodesk Assistant" 31.20 loaded (the old Bin\\Addins manifest
+disabled with: scripts/addins.sh disable AssistantAddin), one agent at a time.
+
+Env: INV_PREFIX (default ~/.wine-inventor2027), INVENTOR_MCP_PROJECT
+(default ~/inventor-on-linux), EnableInventorMcpLogs=1 for the relay log.
+"""
+import os
+import re
+import subprocess
+import sys
+import threading
+
+HOME = os.path.expanduser("~")
+PROJECT = os.environ.get("INVENTOR_MCP_PROJECT", f"{HOME}/inventor-on-linux")
+PREFIX = os.environ.get("INV_PREFIX", f"{HOME}/.wine-inventor2027")
+RELAY = r"C:\Program Files\Autodesk\Inventor {year}\Bin\AutodeskAssistant\InvMcpStdio.exe"
+
+
+def log(msg):
+    print(f"inventor-mcp: {msg}", file=sys.stderr, flush=True)
+
+
+def wine_env():
+    """Wine, prefix and release exactly as launch-inventor picks them."""
+    script = ('source "$1/scripts/lib/common.sh" >/dev/null && '
+              'printf "%s\\n" "$(command -v wine)" "$WINEPREFIX" "$INV_YEAR"')
+    out = subprocess.run(["bash", "-c", script, "bash", PROJECT],
+                         env={**os.environ, "INV_PREFIX": PREFIX},
+                         capture_output=True, text=True)
+    lines = out.stdout.split("\n")
+    if out.returncode != 0 or len(lines) < 3 or not lines[0]:
+        log(f"cannot read the Wine setup from {PROJECT}/scripts/lib/common.sh: {out.stderr.strip()}")
+        sys.exit(1)
+    wine, prefix, year = lines[:3]
+    env = {**os.environ, "WINEPREFIX": prefix, "WINEDEBUG": "-all"}
+    overrides = env.get("WINEDLLOVERRIDES", "")
+    # msquic= : same as launch-inventor (.NET crashes in its QUIC stack otherwise)
+    env["WINEDLLOVERRIDES"] = f"{overrides};msquic=" if overrides else "msquic="
+    return wine, env, year
+
+
+NON_ASCII = re.compile(r"[^\x00-\x7f]")
+
+
+def json_escape(match):
+    c = match.group(0)
+    code = ord(c)
+    if code <= 0xFFFF:
+        return f"\\u{code:04x}"
+    code -= 0x10000
+    return f"\\u{0xD800 + (code >> 10):04x}\\u{0xDC00 + (code & 0x3FF):04x}"
+
+
+def pump_stdin(proc):
+    try:
+        for raw in sys.stdin.buffer:
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            proc.stdin.write(NON_ASCII.sub(json_escape, line).encode("ascii") + b"\n")
+            proc.stdin.flush()
+    except (BrokenPipeError, OSError):
+        pass
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+
+
+def main():
+    wine, env, year = wine_env()
+    proc = subprocess.Popen([wine, RELAY.format(year=year), "/Inventor"],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    threading.Thread(target=pump_stdin, args=(proc,), daemon=True).start()
+    out = sys.stdout.buffer
+    try:
+        for raw in proc.stdout:
+            line = raw.decode("cp1252", errors="replace").rstrip("\r\n")
+            out.write(line.encode("utf-8") + b"\n")
+            out.flush()
+    except (BrokenPipeError, KeyboardInterrupt):
+        proc.terminate()
+    sys.exit(proc.wait())
+
+
+if __name__ == "__main__":
+    main()
